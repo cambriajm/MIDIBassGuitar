@@ -1,0 +1,4 @@
+3D printable Pen (X-Ray Pen) by PrintChallenge on Thingiverse: https://www.thingiverse.com/thing:6101153
+
+Summary:
+To anyone who want to try it out, just a small warning: A lot of my projects are experiments and designs which are often not easy to print, assemble. This is one of those projects and could probably need some tweaks in the future.If you expect that the pen will work straight out of the printer, you will probably be dissapointed. Expect that some details on the parts need to be sanded, lubricated etc… Use the mechanism a lot with your hands first and help it whenever it gets stuck. The more you use it, the smoother it will run.. Needless to say, it will matter how small and detailed your printer can print the different parts. Still in? ok:Print all the parts in the orientation as they where uploaded. Its probably best to use brims on every part.On how to assemble: please wath this little video.https://youtube.com/shorts/_INuTA3LCXc 
