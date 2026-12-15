@@ -2,7 +2,7 @@
 ;Fall 2026
 ;RCET3373
 ;MIDI Bass Fret Slave 
-;Linker code :  -Wl,-PresetVec=0h,-PintVec=4h
+;Linker code : -Wl,-presetVect=0000h,-pisrVect=0004h,-pcode=0008h
  ; PIC16F1788 
     PROCESSOR 16F1788
 #include <xc.inc>
@@ -13,9 +13,9 @@
     CONFIG WRT = OFF, VCAPEN = OFF, PLLEN = OFF, STVREN = ON
     CONFIG BORV = LO, LPBOR = OFF, LVP = OFF
 
-;*****************************************************************
+ 
 ; USER CONSTANTS
-;*****************************************************************
+ 
 SLAVE_ADDR  EQU 0x10        ; 7-bit address (master sends 0x20 = 0x10 << 1 | W)
 ADDR_MASK   EQU 0x7F        ; 7-bit mask, 1 = must match, 0x00 = ACK every address
 PULSE_MS    EQU 10          ; DelayMs unit count (1..255), ~1 ms per count
@@ -26,9 +26,9 @@ NUM_FRETS   EQU 13          ; 0 (open) .. 12
 ACTIVE_BASE EQU 0xA0        ; bank 1: ActiveFret[NUM_NOTES]  (0xFF = not held)
 COUNT_BASE  EQU 0xC0        ; bank 1: FretCount[NUM_FRETS]   (notes using each fret)
 
-;*****************************************************************
+ 
 ; VARIABLES - common RAM 0x70-0x7F (full)
-;*****************************************************************
+ 
 RxByte       EQU 0x70
 RxCount      EQU 0x71       ; index of next byte in the 3-byte packet (0..2)
 DeviceStatus EQU 0x72       ; b0 = SSPOV, b1 = WCOL
