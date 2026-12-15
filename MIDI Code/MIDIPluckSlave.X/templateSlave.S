@@ -1,9 +1,9 @@
- ;Cambria Morgan & Ashton Tolman
+;Cambria Morgan & Ashton Tolman
 ;Fall 2026
 ;RCET3373
 ;MIDI Bass Pluck Slave  
 ;ADD GIT LINK 
-;Linker code :  -Wl,-PresetVec=0h,-PintVec=4h
+;Linker code :  -Wl,-presetVect=0000h,-pisrVect=0004h,-pcode=0008h
 ; PIC16F1788 - I2C MIDI -> bass fret solenoids
    
     PROCESSOR 16F1788
