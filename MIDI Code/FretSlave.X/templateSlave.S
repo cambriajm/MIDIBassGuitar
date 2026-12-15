@@ -1,13 +1,11 @@
 ;Cambria Morgan & Ashton Tolman
 ;Fall 2026
 ;RCET3373
-;MIDI Bass Pluck Slave  
-;ADD GIT LINK 
-;Linker code :  -Wl,-presetVect=0000h,-pisrVect=0004h,-pcode=0008h
-; PIC16F1788 - I2C MIDI -> bass fret solenoids
-   
+;MIDI Bass Fret Slave 
+;Linker code :  -Wl,-PresetVec=0h,-PintVec=4h
+ ; PIC16F1788 
     PROCESSOR 16F1788
-    #include <xc.inc>
+#include <xc.inc>
 
     CONFIG FOSC = INTOSC, WDTE = OFF, PWRTE = ON, MCLRE = ON
     CONFIG CP = OFF, CPD = OFF, BOREN = ON, CLKOUTEN = ON
@@ -15,27 +13,34 @@
     CONFIG WRT = OFF, VCAPEN = OFF, PLLEN = OFF, STVREN = ON
     CONFIG BORV = LO, LPBOR = OFF, LVP = OFF
 
+;*****************************************************************
 ; USER CONSTANTS
-
-SLAVE_ADDR  EQU 0x10        ; 7-bit address, ignored while ADDR_MASK = 0
-ADDR_MASK   EQU 0xFC        ; 7-bit mask, 0 = don't care -> ACK every address
+;*****************************************************************
+SLAVE_ADDR  EQU 0x10        ; 7-bit address (master sends 0x20 = 0x10 << 1 | W)
+ADDR_MASK   EQU 0x7F        ; 7-bit mask, 1 = must match, 0x00 = ACK every address
 PULSE_MS    EQU 10          ; DelayMs unit count (1..255), ~1 ms per count
 IDLE_LEVEL  EQU 0xFF        ; outputs idle HIGH, pulse = LOW
- 
-; VARIABLES - common RAM 0x70-0x7F (full)
 
+NUM_NOTES   EQU 28          ; E1..G3
+NUM_FRETS   EQU 13          ; 0 (open) .. 12
+ACTIVE_BASE EQU 0xA0        ; bank 1: ActiveFret[NUM_NOTES]  (0xFF = not held)
+COUNT_BASE  EQU 0xC0        ; bank 1: FretCount[NUM_FRETS]   (notes using each fret)
+
+;*****************************************************************
+; VARIABLES - common RAM 0x70-0x7F (full)
+;*****************************************************************
 RxByte       EQU 0x70
 RxCount      EQU 0x71       ; index of next byte in the 3-byte packet (0..2)
 DeviceStatus EQU 0x72       ; b0 = SSPOV, b1 = WCOL
 MatchedAddr  EQU 0x73
-PlayFlag     EQU 0x74       ; b0 = valid note-on waiting, b1 = note-off received
+PlayFlag     EQU 0x74       ; b0 = note-on waiting, b1 = note-off waiting
 StatusByte   EQU 0x75
 NoteByte     EQU 0x76
 VelByte      EQU 0x77
 MsCount      EQU 0x78
 DelayOuter   EQU 0x79
 DelayCount   EQU 0x7A
-LookupIndex  EQU 0x7B
+LookupIndex  EQU 0x7B       ; also used as scratch
 LookupE      EQU 0x7C       ; fret on E string (0xFF = unplayable)
 LookupA      EQU 0x7D
 LookupD      EQU 0x7E
@@ -46,9 +51,11 @@ PrevVal      EQU 0x20       ; fret chosen for the previous note
 BestVal      EQU 0x21       ; fret chosen for the current note
 MinDiff      EQU 0x22
 TempVal      EQU 0x23
+FretNum      EQU 0x24       ; fret being locked/released
+
  
 ; MACROS
-
+ 
 ; One row of the note table: fret on E, A, D, G (0xFF = not playable)
 ROW MACRO e, a, d, g
     RETLW   e
@@ -58,17 +65,25 @@ ROW MACRO e, a, d, g
     ENDM
 
 ; Pulse a solenoid output LOW then release it
-PLUCK_PULSE MACRO reg, pin
+FRET_PULSE MACRO reg, pin
+   ; BANKSEL reg
+   ; BCF     reg, pin        ; pulse LOW
+   ; CALL    DelayMs
+   ; CALL    DelayMs
+   ; CALL    DelayMs
+   ; BSF     reg, pin        ; back HIGH so the solenoid never holds
+    ;code above is relevant if there is a physical lock for the solenoid, if no lock, use below code 
+    ;if there is a physical lock, push to lock, push to unlock, call this code twice with a delay in the fret event 
     BANKSEL reg
-    BCF     reg, pin        ; pulse LOW
-    CALL    DelayMs
-    CALL    DelayMs
-    CALL    DelayMs
-    BSF     reg, pin        ; back HIGH so the solenoid never holds
+    BCF     reg, pin        ; energize (LOW)
+    BTFSC   PlayFlag, 2
+    BSF     reg, pin        ; release (HIGH) if this is a note-off
     ENDM
+    
+
  
 ; VECTORS
-
+ 
 PSECT resetVect,class=CODE,delta=2
 ResetVector:
     GOTO    SETUP
@@ -79,9 +94,8 @@ InterruptVector:
 
 PSECT code,class=CODE,delta=2
 
-
 ; SETUP
-
+ 
 SETUP:
     BANKSEL OSCCON
     MOVLW   0x7A            ; 16 MHz HFINTOSC
@@ -102,7 +116,7 @@ SETUP:
     BANKSEL T2CON
     CLRF    T2CON
 
-;PORTA: all outputs, idle level
+;  PORTA: all outputs, idle level
     BANKSEL LATA
     MOVLW   IDLE_LEVEL
     MOVWF   LATA
@@ -122,7 +136,7 @@ SETUP:
     BANKSEL TRISB
     CLRF    TRISB
 
-;  PORTC: RC1 = Powered LED, RC2 = Status LED, RC3/RC4 = I2C
+; PORTC: RC1 = Powered LED, RC2 = Status LED, RC3/RC4 = I2C
     BANKSEL LATC
     MOVLW   ((IDLE_LEVEL & 0xE1) | 0x02)
     MOVWF   LATC
@@ -132,16 +146,16 @@ SETUP:
     MOVLW   0x18
     MOVWF   TRISC
 
-; MSSP1: 7-bit I2C slave
+ ; MSSP1: 7-bit I2C slave
     BANKSEL SSP1CON1
     CLRF    SSP1CON1
     BANKSEL SSP1STAT
     MOVLW   0x80            ; SMP = 1 (100 kHz)
     MOVWF   SSP1STAT
     BANKSEL SSP1ADD
-    MOVLW   (SLAVE_ADDR << 1)
+    MOVLW   ((SLAVE_ADDR << 1) & 0xFF)
     MOVWF   SSP1ADD
-    MOVLW   (ADDR_MASK << 1)
+    MOVLW   (((ADDR_MASK << 1) | 0x01) & 0xFF)
     MOVWF   SSP1MSK
     CLRF    SSP1CON2
     BSF     SSP1CON2,0      ; SEN: clock stretching
@@ -152,7 +166,7 @@ SETUP:
     MOVLW   0x36            ; SSPEN, CKP, SSPM = 0110 (7-bit slave)
     MOVWF   SSP1CON1
 
-; Variables
+;  Variables
     CLRF    RxByte
     CLRF    RxCount
     CLRF    DeviceStatus
@@ -162,21 +176,50 @@ SETUP:
     CLRF    VelByte
     BANKSEL PrevVal
     CLRF    PrevVal         ; start on open string
+
+;  ActiveFret[0..27] = 0xFF (no note held); bank 1 RAM is undefined at power-up
+    MOVLW   ACTIVE_BASE
+    MOVWF   FSR0L
+    CLRF    FSR0H
+    MOVLW   NUM_NOTES
+    MOVWF   LookupIndex     ; loop counter
+InitActive:
+    MOVLW   0xFF
+    MOVWF   INDF0
+    INCF    FSR0L,F
+    DECFSZ  LookupIndex,F
+    GOTO    InitActive
+
+;  FretCount[0..12] = 0
+    MOVLW   COUNT_BASE
+    MOVWF   FSR0L
+    MOVLW   NUM_FRETS
+    MOVWF   LookupIndex
+InitCount:
+    CLRF    INDF0
+    INCF    FSR0L,F
+    DECFSZ  LookupIndex,F
+    GOTO    InitCount
+
     BANKSEL PIR1
     BCF     PIR1,3          ; clear SSP1IF
 
+ 
+; MAIN LOOP - nothing blocks, so any number of notes can be held
+ 
 Main:
     BANKSEL PIR1
     BTFSC   PIR1,3          ; SSP1IF
     CALL    ServiceI2C
-    BTFSC   PlayFlag,0      ; valid note-on waiting?
+    BTFSC   PlayFlag,0      ; note-on waiting?
     CALL    PlayNote
-    ;CALL DelayMs
-    ;CALL DelayMs
-    BANKSEL LATC
-    BCF LATC,2
+    BTFSC   PlayFlag,1      ; note-off waiting?
+    CALL    ReleaseNote
     GOTO    Main
-    
+
+ 
+; I2C
+ 
 ServiceI2C:
     BANKSEL SSP1CON1
     BTFSC   SSP1CON1,6      ; SSPOV
@@ -204,6 +247,9 @@ AddressEvent:
     MOVF    SSP1BUF,W       ; read address (clears BF)
     MOVWF   MatchedAddr
     CLRF    RxCount         ; new transaction -> new packet
+    BANKSEL LATC
+    MOVLW   0x04
+    XORWF   LATC,F          ; toggle Status LED (RC2) on every address match
     GOTO    SlaveFinish
 
 SlaveFinish:
@@ -214,7 +260,10 @@ SlaveFinish:
     BANKSEL SSP1CON1
     BSF     SSP1CON1,4      ; CKP = 1, release SCL
     RETURN
-    
+
+ 
+; MIDI PACKET PARSER (status, note, velocity)
+ 
 MIDIReceiveData:
     BTFSC   RxByte,7        ; a status byte always restarts the packet
     CLRF    RxCount
@@ -261,11 +310,10 @@ GotNote:
     INCF    RxCount,F
     RETURN
 
+ 
+; NOTE ON: choose fret, remember it for this note, lock the solenoid
+   
 PlayNote:
-    BANKSEL LATC
-    BSF LATC,2
-    BTFSS   PlayFlag,0
-    RETURN
     BCF     PlayFlag,0
 
     MOVF    NoteByte,W
@@ -275,15 +323,91 @@ PlayNote:
     BTFSC   STATUS,2
     RETURN                  ; note outside E1..G3 -> ignore
 
+    ; FSR0 -> ActiveFret[row]
+    MOVLW   ACTIVE_BASE
+    ADDWF   LookupIndex,W
+    MOVWF   FSR0L
+    CLRF    FSR0H
+    INCF    INDF0,W         ; Z set if entry is 0xFF (not held)
+    BTFSS   STATUS,2
+    RETURN                  ; this note is already held -> ignore retrigger
+
     MOVF    LookupIndex,W
-    CALL    GetRowValues    ; fills LookupE/A/D/G
+    CALL    GetRowValues    ; fills LookupE/A/D/G (FSR0 untouched)
     CALL    FretDetermination
     BANKSEL BestVal
     MOVF    BestVal,W
     MOVWF   PrevVal         ; remember for the next note
-    CALL    FretOutputFromLookup
-    RETURN
+    MOVWF   INDF0           ; ActiveFret[row] = fret (W still = BestVal)
+    GOTO    LockFret        ; W = fret; returns to Main
 
+ 
+; NOTE OFF: find the fret this note used, release it
+ 
+ReleaseNote:
+    BCF     PlayFlag,1
+
+    MOVF    NoteByte,W
+    CALL    TableNote
+    MOVWF   LookupIndex
+    INCF    LookupIndex,W
+    BTFSC   STATUS,2
+    RETURN                  ; out of range -> ignore
+
+    MOVLW   ACTIVE_BASE
+    ADDWF   LookupIndex,W
+    MOVWF   FSR0L
+    CLRF    FSR0H
+    INCF    INDF0,W
+    BTFSC   STATUS,2
+    RETURN                  ; this note was never held -> ignore
+
+    MOVF    INDF0,W         ; fret this note was using
+    MOVWF   LookupIndex     ; park it (LookupIndex is free now)
+    MOVLW   0xFF
+    MOVWF   INDF0           ; mark note as not held
+    MOVF    LookupIndex,W
+    GOTO    UnlockFret      ; W = fret; returns to Main
+ 
+LockFret:
+    BANKSEL FretNum
+    MOVWF   FretNum
+    MOVF    FretNum,F
+    BTFSC   STATUS,2
+    RETURN                  ; open string: no solenoid
+    MOVLW   COUNT_BASE
+    ADDWF   FretNum,W
+    MOVWF   FSR0L
+    CLRF    FSR0H
+    INCF    INDF0,F         ; count++
+    DECF    INDF0,W         ; Z if count was 0 -> first note on this fret
+    BTFSS   STATUS,2
+    RETURN                  ; already locked by another note
+    BCF	    PlayFlag,2	    ;if the solenoid locks, remove this part 
+    MOVF    FretNum,W
+    GOTO    FretOutputFromLookup
+
+; In: W = fret 0..12
+UnlockFret:
+    BANKSEL FretNum
+    MOVWF   FretNum
+    MOVF    FretNum,F
+    BTFSC   STATUS,2
+    RETURN                  ; open string
+    MOVLW   COUNT_BASE
+    ADDWF   FretNum,W
+    MOVWF   FSR0L
+    CLRF    FSR0H
+    MOVF    INDF0,F
+    BTFSC   STATUS,2
+    RETURN                  ; count already 0 (shouldn't happen)
+    DECFSZ  INDF0,F         ; count--, skip next if it reached 0
+    RETURN                  ; another note still holds this fret
+    BSF	    PlayFlag,2	    ;if the solenoid locks, remove this part too 
+    MOVF    FretNum,W
+    GOTO    FretOutputFromLookup
+ 
+; NOTE TABLE 
 TableNote:
     ADDLW   (-0x1C) & 0xFF  ; W = note - 0x1C
     BTFSS   STATUS,0        ; carry clear -> below E1
@@ -299,34 +423,34 @@ TableNote:
 NoteLookupTable:
     BRW
     ;   E     A     D     G
-    ROW 0x01, 0xFF, 0xFF, 0xFF  ; 0x1C E1
+    ROW 0x00, 0xFF, 0xFF, 0xFF  ; 0x1C E1
     ROW 0x01, 0xFF, 0xFF, 0xFF  ; 0x1D F1
-    ROW 0x01, 0xFF, 0xFF, 0xFF  ; 0x1E Gb1
-    ROW 0x01, 0xFF, 0xFF, 0xFF  ; 0x1F G1
-    ROW 0x01, 0xFF, 0xFF, 0xFF  ; 0x20 Ab1
-    ROW 0x01, 0x02, 0xFF, 0xFF  ; 0x21 A1
-    ROW 0x01, 0x02, 0xFF, 0xFF  ; 0x22 Bb1
-    ROW 0x01, 0x02, 0xFF, 0xFF  ; 0x23 B1
-    ROW 0x01, 0x02, 0xFF, 0xFF  ; 0x24 C2
-    ROW 0x01, 0x02, 0xFF, 0xFF  ; 0x25 Db2
-    ROW 0x01, 0x02, 0x03, 0xFF  ; 0x26 D2
-    ROW 0x01, 0x02, 0x03, 0xFF  ; 0x27 Eb2
-    ROW 0x01, 0x02, 0x03, 0xFF  ; 0x28 E2
-    ROW 0xFF, 0x02, 0x03, 0xFF  ; 0x29 F2
-    ROW 0xFF, 0x02, 0x03, 0xFF  ; 0x2A Gb2
-    ROW 0xFF, 0x02, 0x03, 0x04  ; 0x2B G2
-    ROW 0xFF, 0x02, 0x03, 0x04  ; 0x2C Ab2
-    ROW 0xFF, 0x02, 0x03, 0x04  ; 0x2D A2
-    ROW 0xFF, 0xFF, 0x03, 0x04  ; 0x2E Bb2
-    ROW 0xFF, 0xFF, 0x03, 0x04  ; 0x2F B2
-    ROW 0xFF, 0xFF, 0x03, 0x04  ; 0x30 C3
-    ROW 0xFF, 0xFF, 0x03, 0x04  ; 0x31 Db3
-    ROW 0xFF, 0xFF, 0x03, 0x04  ; 0x32 D3
-    ROW 0xFF, 0xFF, 0xFF, 0x04  ; 0x33 Eb3
-    ROW 0xFF, 0xFF, 0xFF, 0x04  ; 0x34 E3
-    ROW 0xFF, 0xFF, 0xFF, 0x04  ; 0x35 F3
-    ROW 0xFF, 0xFF, 0xFF, 0x04  ; 0x36 Gb3
-    ROW 0xFF, 0xFF, 0xFF, 0x04  ; 0x37 G3
+    ROW 0x02, 0xFF, 0xFF, 0xFF  ; 0x1E Gb1
+    ROW 0x03, 0xFF, 0xFF, 0xFF  ; 0x1F G1
+    ROW 0x04, 0xFF, 0xFF, 0xFF  ; 0x20 Ab1
+    ROW 0x05, 0x00, 0xFF, 0xFF  ; 0x21 A1
+    ROW 0x06, 0x01, 0xFF, 0xFF  ; 0x22 Bb1
+    ROW 0x07, 0x02, 0xFF, 0xFF  ; 0x23 B1
+    ROW 0x08, 0x03, 0xFF, 0xFF  ; 0x24 C2
+    ROW 0x09, 0x04, 0xFF, 0xFF  ; 0x25 Db2
+    ROW 0x0A, 0x05, 0x00, 0xFF  ; 0x26 D2
+    ROW 0x0B, 0x06, 0x01, 0xFF  ; 0x27 Eb2
+    ROW 0x0C, 0x07, 0x02, 0xFF  ; 0x28 E2
+    ROW 0xFF, 0x08, 0x03, 0xFF  ; 0x29 F2
+    ROW 0xFF, 0x09, 0x04, 0xFF  ; 0x2A Gb2
+    ROW 0xFF, 0x0A, 0x05, 0x00  ; 0x2B G2
+    ROW 0xFF, 0x0B, 0x06, 0x01  ; 0x2C Ab2
+    ROW 0xFF, 0x0C, 0x07, 0x02  ; 0x2D A2
+    ROW 0xFF, 0xFF, 0x08, 0x03  ; 0x2E Bb2
+    ROW 0xFF, 0xFF, 0x09, 0x04  ; 0x2F B2
+    ROW 0xFF, 0xFF, 0x0A, 0x05  ; 0x30 C3
+    ROW 0xFF, 0xFF, 0x0B, 0x06  ; 0x31 Db3
+    ROW 0xFF, 0xFF, 0x0C, 0x07  ; 0x32 D3
+    ROW 0xFF, 0xFF, 0xFF, 0x08  ; 0x33 Eb3
+    ROW 0xFF, 0xFF, 0xFF, 0x09  ; 0x34 E3
+    ROW 0xFF, 0xFF, 0xFF, 0x0A  ; 0x35 F3
+    ROW 0xFF, 0xFF, 0xFF, 0x0B  ; 0x36 Gb3
+    ROW 0xFF, 0xFF, 0xFF, 0x0C  ; 0x37 G3
 
 GetRowValues:
     MOVWF   LookupIndex
@@ -352,7 +476,7 @@ GetRowValues:
     CALL    NoteLookupTable
     MOVWF   LookupG
     RETURN
-
+    
 FretDetermination:
     BANKSEL BestVal
     MOVF    LookupE,W
@@ -388,52 +512,78 @@ CalcAbsDiff:
     BTFSS   STATUS,0        ; carry clear -> candidate > PrevVal
     SUBLW   0x00            ; negate
     RETURN
-    
-FretOutputFromLookup:
+ 
+; FRET PULSE - In: W = fret 0..12. One pulse = lock OR release.
+  FretOutputFromLookup:
     BRW
-    GOTO    PluckE
-    GOTO    PluckA
-    GOTO    PluckD
-    GOTO    PluckG
-    
-PluckE:
-    CALL DelayMs
-    PLUCK_PULSE LATB,0
+    GOTO    Open
+    GOTO    Fret1On
+    GOTO    Fret2On
+    GOTO    Fret3On
+    GOTO    Fret4On
+    GOTO    Fret5On
+    GOTO    Fret6On
+    GOTO    Fret7On
+    GOTO    Fret8On
+    GOTO    Fret9On
+    GOTO    Fret10On
+    GOTO    Fret11On
+    GOTO    Fret12On
+
+Open:
+    RETURN                  ; open string: no solenoid, nothing to lock
+
+Fret1On:
+    FRET_PULSE LATB,0
+    ;example if there is a lock 
+    ;comment out or delete the mentioned lines above, 387 and 407
+    ;call delay for needed time 
+    ;FRET_PULSE LATB,0 again to unlock the solenoids 
+    RETURN
+Fret2On:
+    FRET_PULSE LATC,7
+    RETURN
+Fret3On:
+    FRET_PULSE LATC,6
+    RETURN
+Fret4On:
+    FRET_PULSE LATC,5
+    RETURN
+Fret5On:
+    FRET_PULSE LATB,4
+    RETURN
+Fret6On:
+    FRET_PULSE LATB,3
+    RETURN
+Fret7On:
+    FRET_PULSE LATB,2
+    RETURN
+Fret8On:
+    FRET_PULSE LATB,1
+    RETURN
+Fret9On:
+    FRET_PULSE LATA,3
+    RETURN
+Fret10On:
+    FRET_PULSE LATA,2
      
     RETURN
-PluckA:
-    CALL DelayMs
-    PLUCK_PULSE LATC,7
+Fret11On:
+    FRET_PULSE LATA,1
+     
     RETURN
-PluckD:
-    CALL DelayMs
-    PLUCK_PULSE LATC,6
+Fret12On:
+    FRET_PULSE LATA,0
+    
     RETURN
-PluckG:
-    CALL DelayMs
-    PLUCK_PULSE LATC,5
-    RETURN
- 
-; block until a MIDI note-off (0x80, or 0x90 vel 0) arrives
- 
-NoteOFF:
-    BCF     PlayFlag,1      ; discard any stale note-off
-NoteOffWait:
-    BANKSEL PIR1
-    BTFSC   PIR1,3          ; SSP1IF
-    CALL    ServiceI2C
-    BTFSS   PlayFlag,1      ; set by GotNoteOff
-    GOTO    NoteOffWait
-    BCF     PlayFlag,1
-    RETURN
- 
-; DELAY - ~1 ms per MsCount at 16 MHz (Tcy = 250 ns)
- 
+  
+; DELAY - ~1 ms per MsCount at 16 MHz (Tcy = 250 ns) 
+;this delay section is not needed if the solenoids are being held. it is used if there is a lock. 
 DelayMs:
     MOVLW   PULSE_MS
     MOVWF   MsCount
 DelayMsLoop:
-    MOVLW   12
+    MOVLW   5
     MOVWF   DelayOuter
 Delay1:
     CLRF    DelayCount
