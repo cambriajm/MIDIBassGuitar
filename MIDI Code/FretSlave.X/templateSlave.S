@@ -1,4 +1,4 @@
- ;Cambria Morgan & Ashton Tolman
+;Cambria Morgan & Ashton Tolman
 ;Fall 2026
 ;RCET3373
 ;MIDI Bass Fret Slave  
@@ -14,17 +14,17 @@
     CONFIG WRT = OFF, VCAPEN = OFF, PLLEN = OFF, STVREN = ON
     CONFIG BORV = LO, LPBOR = OFF, LVP = OFF
 
-;*****************************************************************
+ 
 ; USER CONSTANTS
-;*****************************************************************
+ 
 SLAVE_ADDR  EQU 0x10        ; 7-bit address, ignored while ADDR_MASK = 0
 ADDR_MASK   EQU 0xFC        ; 7-bit mask, 0 = don't care -> ACK every address
 PULSE_MS    EQU 10          ; DelayMs unit count (1..255), ~1 ms per count
 IDLE_LEVEL  EQU 0xFF        ; outputs idle HIGH, pulse = LOW
 
-;*****************************************************************
+ 
 ; VARIABLES - common RAM 0x70-0x7F (full)
-;*****************************************************************
+ 
 RxByte       EQU 0x70
 RxCount      EQU 0x71       ; index of next byte in the 3-byte packet (0..2)
 DeviceStatus EQU 0x72       ; b0 = SSPOV, b1 = WCOL
@@ -48,9 +48,9 @@ BestVal      EQU 0x21       ; fret chosen for the current note
 MinDiff      EQU 0x22
 TempVal      EQU 0x23
 
-;*****************************************************************
+ 
 ; MACROS
-;*****************************************************************
+ 
 ; One row of the note table: fret on E, A, D, G (0xFF = not playable)
 ROW MACRO e, a, d, g
     RETLW   e
@@ -65,12 +65,19 @@ FRET_PULSE MACRO reg, pin
     BCF     reg, pin        ; pulse LOW
     CALL    DelayMs
     CALL    DelayMs
-    BSF     reg, pin        ; back HIGH so the solenoid never holds
+   ; BSF     reg, pin        ; back HIGH so the solenoid never holds
     ENDM
 
-;*****************************************************************
+FRET_OFF MACRO reg, pin
+    BANKSEL reg
+   ; BCF     reg, pin        ; pulse LOW
+    ;CALL    DelayMs
+    ;CALL    DelayMs
+    BSF     reg, pin        ; back HIGH so the solenoid never holds
+    ENDM
+ 
 ; VECTORS
-;*****************************************************************
+ 
 PSECT resetVect,class=CODE,delta=2
 ResetVector:
     GOTO    SETUP
@@ -81,9 +88,9 @@ InterruptVector:
 
 PSECT code,class=CODE,delta=2
 
-;*****************************************************************
+ 
 ; SETUP
-;*****************************************************************
+ 
 SETUP:
     BANKSEL OSCCON
     MOVLW   0x7A            ; 16 MHz HFINTOSC
@@ -168,6 +175,15 @@ SETUP:
     BCF     PIR1,3          ; clear SSP1IF
 
 Main:
+     BANKSEL LATA
+    MOVLW   IDLE_LEVEL
+    MOVWF   LATA
+      BANKSEL LATB
+    MOVLW   IDLE_LEVEL
+    MOVWF   LATB
+     BANKSEL LATC
+    MOVLW   ((IDLE_LEVEL & 0xE1) | 0x02)
+    MOVWF   LATC
     BANKSEL PIR1
     BTFSC   PIR1,3          ; SSP1IF
     CALL    ServiceI2C
@@ -410,67 +426,67 @@ Open:
 Fret1On:
     FRET_PULSE LATB,0
     CALL    NoteOFF
-    FRET_PULSE LATB,0
+    FRET_OFF LATB,0
     RETURN
 Fret2On:
     FRET_PULSE LATC,7
     CALL    NoteOFF
-    FRET_PULSE LATC,7
+    FRET_OFF LATC,7
     RETURN
 Fret3On:
     FRET_PULSE LATC,6
     CALL    NoteOFF
-    FRET_PULSE LATC,6
+    FRET_OFF LATC,6
     RETURN
 Fret4On:
     FRET_PULSE LATC,5
     CALL    NoteOFF
-    FRET_PULSE LATC,5
+    FRET_OFF LATC,5
     RETURN
 Fret5On:
     FRET_PULSE LATB,4
     CALL    NoteOFF
-    FRET_PULSE LATB,4
+    FRET_OFF LATB,4
     RETURN
 Fret6On:
     FRET_PULSE LATB,3
     CALL    NoteOFF
-    FRET_PULSE LATB,3
+    FRET_OFF LATB,3
     RETURN
 Fret7On:
     FRET_PULSE LATB,2
     CALL    NoteOFF
-    FRET_PULSE LATB,2
+    FRET_OFF LATB,2
     RETURN
 Fret8On:
     FRET_PULSE LATB,1
     CALL    NoteOFF
-    FRET_PULSE LATB,1
+    FRET_OFF LATB,1
     RETURN
 Fret9On:
     FRET_PULSE LATA,3
     CALL    NoteOFF
-    FRET_PULSE LATA,3
+    FRET_OFF LATA,3
     RETURN
 Fret10On:
     FRET_PULSE LATA,2
     CALL    NoteOFF
-    FRET_PULSE LATA,2
+    FRET_OFF LATA,2
     RETURN
 Fret11On:
     FRET_PULSE LATA,1
     CALL    NoteOFF
-    FRET_PULSE LATA,1
+    FRET_OFF LATA,1
     RETURN
 Fret12On:
     FRET_PULSE LATA,0
     CALL    NoteOFF
-    FRET_PULSE LATA,0
+    FRET_OFF LATA,0
     RETURN
 
-;*****************************************************************
+ 
 ; NOTE OFF - block until a MIDI note-off (0x80, or 0x90 vel 0) arrives
-;*****************************************************************
+ 
 NoteOFF:
     BCF     PlayFlag,1      ; discard any stale note-off
 NoteOffWait:
@@ -482,9 +498,9 @@ NoteOffWait:
     BCF     PlayFlag,1
     RETURN
 
-;*****************************************************************
+ 
 ; DELAY - ~1 ms per MsCount at 16 MHz (Tcy = 250 ns), approximate
-;*****************************************************************
+ 
 DelayMs:
     MOVLW   PULSE_MS
     MOVWF   MsCount
