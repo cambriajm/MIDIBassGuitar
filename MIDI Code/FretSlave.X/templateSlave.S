@@ -66,6 +66,7 @@ FRET_PULSE MACRO reg, pin
     CALL    DelayMs
     CALL    DelayMs
    ; BSF     reg, pin        ; back HIGH so the solenoid never holds
+;if you have a physical lock for the solenoid, uncomment the previous line, and call fret pulse twice instead of fret off. that lockcs and unlocks
     ENDM
 
 FRET_OFF MACRO reg, pin
